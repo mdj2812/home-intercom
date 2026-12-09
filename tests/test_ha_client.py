@@ -1078,6 +1078,40 @@ class TestPlayMA:
 
         assert result == {"ok": False, "error": "ma_failed"}
 
+    def test_play_announcement_detects_ma_via_mass_player_type(self):
+        """MA player on Spotify Connect (app_id != music_assistant) still uses MA tier."""
+        client = HAClient("http://ha:8123", "tok")
+        attrs = {
+            "app_id": "spotify_connect--02:00:00:00:00:01",
+            "mass_player_type": "player",
+            "supported_features": SUPPORT_PLAY_MEDIA | SUPPORT_REPEAT_SET,
+        }
+
+        def fake_state(entity_id, with_attrs=False):
+            return ("playing", attrs) if with_attrs else "playing"
+
+        with (
+            patch.object(client, "state", side_effect=fake_state),
+            patch.object(client, "call", return_value=True) as mock_call,
+        ):
+            result = client.play_announcement(
+                "media_player.ground_floor",
+                "http://ha/audio/intercom_kitchen.wav",
+                2.0,
+                audio_url_with_chime="http://ha/audio/intercom_kitchen_chime.wav",
+                duration_with_chime=3.0,
+            )
+
+        assert result == {"ok": True}
+        mock_call.assert_called_once_with(
+            "music_assistant/play_announcement",
+            {
+                "entity_id": "media_player.ground_floor",
+                "url": "http://ha/audio/intercom_kitchen.wav",
+                "use_pre_announce": True,
+            },
+        )
+
     def test_ws_connect_reconnect_loop(self):
         """Cover _ws_connect reconnect after connection loss."""
         import asyncio
