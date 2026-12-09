@@ -65,9 +65,14 @@ def _has_repeat_set(attrs: dict[str, Any]) -> bool:
     return bool(attrs.get("supported_features", 0) & SUPPORT_REPEAT_SET)
 
 
-def _is_ma_player(attrs: dict[str, Any]) -> bool:
+def _is_ma_player(hass: HomeAssistant, entity_id: str, attrs: dict[str, Any]) -> bool:
     """Detect Music Assistant-exposed media_player entities."""
-    return attrs.get("app_id") == "music_assistant"
+    if attrs.get("app_id") == "music_assistant" or attrs.get("mass_player_type"):
+        return True
+    from homeassistant.helpers import entity_registry as er
+
+    entry = er.async_get(hass).async_get(entity_id)
+    return bool(entry and entry.platform == "music_assistant")
 
 
 async def play_announcement(
@@ -106,7 +111,7 @@ async def play_announcement(
     attrs = dict(state.attributes)
 
     # Tier 1: Music Assistant
-    if _is_ma_player(attrs):
+    if _is_ma_player(hass, entity_id, attrs):
         return await _play_ma_announcement(
             hass, entity_id, audio_url, announce_volume, chime_url=chime_url
         )
@@ -225,9 +230,7 @@ async def _call_play_media(
                 "entity_id": entity_id,
                 "media_content_id": audio_url,
                 "media_content_type": "music",
-                "extra": {
-                    "announce": True,
-                },
+                "announce": True,
             },
             blocking=True,
         )
