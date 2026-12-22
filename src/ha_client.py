@@ -371,10 +371,13 @@ class HAClient:
 
             _, attrs = self.state(entity_id, with_attrs=True)
             if attrs:
-                self._entity_cache[entity_id] = {
+                info_entry: dict = {
                     "app_id": attrs.get("app_id", ""),
                     "supported_features": attrs.get("supported_features", 0),
                 }
+                if attrs.get("mass_player_type"):
+                    info_entry["mass_player_type"] = attrs["mass_player_type"]
+                self._entity_cache[entity_id] = info_entry
                 return self._entity_cache[entity_id], True
             info = self._entity_cache.get(entity_id, {"app_id": "", "supported_features": 0})
             return info, False
@@ -418,7 +421,7 @@ class HAClient:
         else:
             info, info_ok = self._get_entity_info(entity_id)
 
-        if info["app_id"] == "music_assistant":
+        if info.get("app_id") == "music_assistant" or info.get("mass_player_type"):
             return self._play_ma_announcement(
                 entity_id, audio_url, volume=announce_volume, chime_url=chime_url
             )
