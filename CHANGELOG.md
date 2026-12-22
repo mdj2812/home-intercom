@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## v2.2.2 (2026-12-23)
+
+> **Home Assistant 2025.11+ compatibility**
+
+### 🐛 Fixes
+
+- **Deprecated device registry API (#94)** — `device_registry.devices` mapping access is deprecated in Home Assistant 2025.11. Room device handoff, room device reconciliation, button reconciliation, and room device removal now use `async_entries_for_config_entry`. Removes the startup warning on HA 2025.11+.
+
+---
+
 ## v2.2.1 (2026-09-12)
 
 > **PWA room order, icons, and firmware sync**
