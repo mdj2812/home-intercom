@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### ✨ Features
+
+- **Russian (ru)** — PWA language menu, Home Assistant config and entity strings, and `README.ru.md`. A browser language of `ru` is selected automatically.
+
 ## v2.2.2 (2026-12-23)
 
 > **Home Assistant 2025.11+ compatibility**
