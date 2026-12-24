@@ -171,6 +171,16 @@
       </div>
     </section>
     <p class="settings-msg" id="chime-msg" aria-live="polite"></p>
+    <section class="firmware-section" aria-labelledby="mic-heading">
+      <div class="chime-heading">
+        <h3 id="mic-heading" data-i18n="micTitle">录音静音</h3>
+        <p class="chime-desc" data-i18n="micDesc">静音每段录音的开头，消除麦克风启动时的爆音。仅对此设备生效。</p>
+      </div>
+      <label class="rooms-field">
+        <span data-i18n="micMute">静音时长（毫秒）</span>
+        <input type="number" id="mic-mute" min="0" max="1000" step="10" inputmode="numeric" placeholder="0">
+      </label>
+    </section>
     <section class="firmware-section" aria-labelledby="firmware-heading">
       <div class="chime-heading">
         <h3 id="firmware-heading" data-i18n="firmwareTitle">按钮固件</h3>
@@ -229,6 +239,35 @@ function authHeaders(extra) {
 }
 // PCM target rate fetched from /version on startup
 let TARGET_RATE = 16000;  // fallback, overwritten by server
+
+// Peak-normalisation for recorded announcements. Browser AGC is disabled in
+// startRecording(), and raw capture level varies by 20 dB+ across devices, so
+// normalise explicitly rather than relying on the platform's gain control.
+const NORMALIZE_PEAK = 0.708;          // ~-3 dBFS target
+const NORMALIZE_MAX_GAIN = 32;         // +30 dB ceiling — don't lift room tone
+const NORMALIZE_SILENCE_FLOOR = 3e-4;  // ~-70 dBFS; quieter than this, leave alone
+
+// Some devices emit a loud pop when the mic powers up, so the start of a recording
+// can be muted. The pop belongs to the capturing device, not the target room, so
+// the setting is kept in this browser rather than in the room config.
+const MIC_MUTE_KEY = 'intercom-mic-mute-ms';
+const MIC_MUTE_MAX_MS = 1000;
+const HEAD_FADE_SECS = 0.03;  // ramp in after the mute so the splice doesn't click
+
+function parseMicMuteMs(value) {
+  const ms = Math.round(Number(value));
+  return Number.isFinite(ms) ? Math.max(0, Math.min(MIC_MUTE_MAX_MS, ms)) : 0;
+}
+
+function getMicMuteMs() {
+  return parseMicMuteMs(localStorage.getItem(MIC_MUTE_KEY));
+}
+
+function setMicMuteMs(value) {
+  const ms = parseMicMuteMs(value);
+  if (ms > 0) localStorage.setItem(MIC_MUTE_KEY, String(ms));
+  else localStorage.removeItem(MIC_MUTE_KEY);
+}
 
 let mediaRecorder = null;
 let audioChunks = [];
@@ -685,7 +724,13 @@ async function startRecording(target, card) {
   if (card.classList.contains(UNAVAILABLE_CLASS)) return;
 
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
     mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
     mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
     mediaRecorder.onstop = () => {
@@ -707,7 +752,8 @@ function stopRecording() {
   }
 }
 
-async function decodeAndResampleToInt16(arrayBuffer, maxDurationSecs) {
+async function decodeAndResampleToInt16(arrayBuffer, maxDurationSecs, opts) {
+  const { normalizePeak = 0, headMuteSecs = 0 } = opts || {};
   const actx = new (window.AudioContext || window.webkitAudioContext)();
   const audioBuf = await actx.decodeAudioData(arrayBuffer.slice(0));
   const srcRate = audioBuf.sampleRate;
@@ -719,19 +765,73 @@ async function decodeAndResampleToInt16(arrayBuffer, maxDurationSecs) {
     throw new Error('too_long');
   }
 
+  // Band-limit at the SOURCE rate before the downsample. AudioBufferSourceNode
+  // resamples as it feeds the graph and has no decimation filter, so a 48k buffer
+  // played into a 16k context folds everything above 8 kHz back into the passband.
+  // A filter inside the 16k context would run after that fold and be useless.
+  let pcmData = srcData;
+  if (srcRate > TARGET_RATE) {
+    const preCtx = new OfflineAudioContext(1, srcData.length, srcRate);
+    const preBuf = preCtx.createBuffer(1, srcData.length, srcRate);
+    preBuf.copyToChannel(srcData, 0);
+    const preSrc = preCtx.createBufferSource();
+    preSrc.buffer = preBuf;
+    // Two cascaded biquads = 4th-order Butterworth, ~24 dB/oct above cutoff.
+    // Web Audio lowpass Q is in dB: 20*log10(0.541) and 20*log10(1.307).
+    const cutoff = TARGET_RATE * 0.45;
+    const lp1 = preCtx.createBiquadFilter();
+    lp1.type = 'lowpass';
+    lp1.frequency.value = cutoff;
+    lp1.Q.value = -5.33;
+    const lp2 = preCtx.createBiquadFilter();
+    lp2.type = 'lowpass';
+    lp2.frequency.value = cutoff;
+    lp2.Q.value = 2.32;
+    preSrc.connect(lp1);
+    lp1.connect(lp2);
+    lp2.connect(preCtx.destination);
+    preSrc.start(0);
+    pcmData = (await preCtx.startRendering()).getChannelData(0);
+  }
+
   const offlineCtx = new OfflineAudioContext(1, Math.ceil(duration * TARGET_RATE), TARGET_RATE);
   const bufferSrc = offlineCtx.createBufferSource();
-  const offlineBuf = offlineCtx.createBuffer(1, srcData.length, srcRate);
-  offlineBuf.copyToChannel(srcData, 0);
+  const offlineBuf = offlineCtx.createBuffer(1, pcmData.length, srcRate);
+  offlineBuf.copyToChannel(pcmData, 0);
   bufferSrc.buffer = offlineBuf;
   bufferSrc.connect(offlineCtx.destination);
   bufferSrc.start(0);
 
   const rendered = await offlineCtx.startRendering();
   const resampled = rendered.getChannelData(0);
+
+  // Silence the mic power-up transient BEFORE measuring peak. Left in, it can be
+  // the loudest sample in the clip, so it — not the speech — would set the
+  // normalisation gain and leave the announcement quieter than intended.
+  if (headMuteSecs > 0) {
+    const muteN = Math.min(resampled.length, Math.round(headMuteSecs * TARGET_RATE));
+    const fadeN = Math.min(resampled.length - muteN, Math.round(HEAD_FADE_SECS * TARGET_RATE));
+    for (let i = 0; i < muteN; i++) resampled[i] = 0;
+    for (let i = 0; i < fadeN; i++) resampled[muteN + i] *= i / fadeN;
+  }
+
+  // Apply gain in float, before quantising — scaling the Int16 result instead
+  // would amplify quantisation noise along with the signal.
+  let gain = 1;
+  if (normalizePeak) {
+    let peak = 0;
+    for (let i = 0; i < resampled.length; i++) {
+      const m = Math.abs(resampled[i]);
+      if (m > peak) peak = m;
+    }
+    if (peak > NORMALIZE_SILENCE_FLOOR) {
+      gain = Math.min(normalizePeak / peak, NORMALIZE_MAX_GAIN);
+    }
+  }
+
   const pcm = new Int16Array(resampled.length);
   for (let i = 0; i < resampled.length; i++) {
-    const s = Math.max(-1, Math.min(1, resampled[i]));
+    const s = Math.max(-1, Math.min(1, resampled[i] * gain));
     pcm[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
   }
   return pcm;
@@ -777,7 +877,10 @@ async function processAndSend() {
 
   try {
     const arrayBuf = await webm.arrayBuffer();
-    const pcm = await decodeAndResampleToInt16(arrayBuf);
+    const pcm = await decodeAndResampleToInt16(arrayBuf, null, {
+      normalizePeak: NORMALIZE_PEAK,
+      headMuteSecs: getMicMuteMs() / 1000,
+    });
 
     const resp = await fetch(RECORD_URL + '?target=' + currentTarget + '&rate=' + TARGET_RATE, {
       method: 'POST',
@@ -1795,6 +1898,14 @@ function initChimeSettings() {
   });
 
   closeBtn?.addEventListener('click', closeSettingsPanel);
+
+  const micMute = document.getElementById('mic-mute');
+  if (micMute) {
+    const showSaved = () => { micMute.value = getMicMuteMs() || ''; };
+    showSaved();
+    micMute.addEventListener('input', () => setMicMuteMs(micMute.value));
+    micMute.addEventListener('change', showSaved);
+  }
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay) closeSettingsPanel();
   });

@@ -90,6 +90,9 @@ I18N_REQUIRED_KEYS = [
     "roomsErrorNoEntry",
     "roomsErrorUnknown",
     "roomsDrag",
+    "micTitle",
+    "micDesc",
+    "micMute",
     "firmwareTitle",
     "firmwareDesc",
     "firmwareSync",
@@ -320,6 +323,14 @@ class TestHtmlStructure:
         assert "/firmware/status" in html_content
         assert "syncFirmwareCache" in js
         assert ".firmware-section" in css
+
+    def test_mic_mute_is_a_per_device_setting(self, html_content):
+        """Mic pop belongs to the capturing device: stored locally, not in rooms (#88)."""
+        js = _extract_inline_js(html_content)
+        assert 'id="mic-mute"' in html_content
+        assert "localStorage.getItem(MIC_MUTE_KEY)" in js
+        assert "headMuteSecs = 0" in js
+        assert "headMuteSecs: getMicMuteMs() / 1000" in js
 
 
 class TestJsSyntax:

@@ -131,6 +131,8 @@ Add, edit, and delete rooms from **⚙ → Rooms** in the PWA. Live config is st
 
 Each room has a `name`, speaker `entity` (HA `media_player` entity_id), and optional `announce_volume` (0–100, Music Assistant only) and `pause_buffer`.
 
+If announcements recorded on a particular device start with a pop, open ⚙ → **Recording mute** on that device and set **Mute duration (ms)** (try 120). It is off by default and saved in that browser only.
+
 ## Pre-announce chime
 
 When you press the intercom button, a doorbell chime plays before your announcement.
