@@ -230,6 +230,13 @@ function authHeaders(extra) {
 // PCM target rate fetched from /version on startup
 let TARGET_RATE = 16000;  // fallback, overwritten by server
 
+// Peak-normalisation for recorded announcements. Browser AGC is disabled in
+// startRecording(), and raw capture level varies by 20 dB+ across devices, so
+// normalise explicitly rather than relying on the platform's gain control.
+const NORMALIZE_PEAK = 0.708;          // ~-3 dBFS target
+const NORMALIZE_MAX_GAIN = 32;         // +30 dB ceiling — don't lift room tone
+const NORMALIZE_SILENCE_FLOOR = 3e-4;  // ~-70 dBFS; quieter than this, leave alone
+
 let mediaRecorder = null;
 let audioChunks = [];
 let currentTarget = '';
@@ -685,7 +692,13 @@ async function startRecording(target, card) {
   if (card.classList.contains(UNAVAILABLE_CLASS)) return;
 
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
     mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
     mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
     mediaRecorder.onstop = () => {
@@ -707,7 +720,7 @@ function stopRecording() {
   }
 }
 
-async function decodeAndResampleToInt16(arrayBuffer, maxDurationSecs) {
+async function decodeAndResampleToInt16(arrayBuffer, maxDurationSecs, normalizePeak) {
   const actx = new (window.AudioContext || window.webkitAudioContext)();
   const audioBuf = await actx.decodeAudioData(arrayBuffer.slice(0));
   const srcRate = audioBuf.sampleRate;
@@ -758,9 +771,24 @@ async function decodeAndResampleToInt16(arrayBuffer, maxDurationSecs) {
 
   const rendered = await offlineCtx.startRendering();
   const resampled = rendered.getChannelData(0);
+
+  // Apply gain in float, before quantising — scaling the Int16 result instead
+  // would amplify quantisation noise along with the signal.
+  let gain = 1;
+  if (normalizePeak) {
+    let peak = 0;
+    for (let i = 0; i < resampled.length; i++) {
+      const m = Math.abs(resampled[i]);
+      if (m > peak) peak = m;
+    }
+    if (peak > NORMALIZE_SILENCE_FLOOR) {
+      gain = Math.min(normalizePeak / peak, NORMALIZE_MAX_GAIN);
+    }
+  }
+
   const pcm = new Int16Array(resampled.length);
   for (let i = 0; i < resampled.length; i++) {
-    const s = Math.max(-1, Math.min(1, resampled[i]));
+    const s = Math.max(-1, Math.min(1, resampled[i] * gain));
     pcm[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
   }
   return pcm;
@@ -806,7 +834,7 @@ async function processAndSend() {
 
   try {
     const arrayBuf = await webm.arrayBuffer();
-    const pcm = await decodeAndResampleToInt16(arrayBuf);
+    const pcm = await decodeAndResampleToInt16(arrayBuf, null, NORMALIZE_PEAK);
 
     const resp = await fetch(RECORD_URL + '?target=' + currentTarget + '&rate=' + TARGET_RATE, {
       method: 'POST',
