@@ -237,6 +237,11 @@ const NORMALIZE_PEAK = 0.708;          // ~-3 dBFS target
 const NORMALIZE_MAX_GAIN = 32;         // +30 dB ceiling — don't lift room tone
 const NORMALIZE_SILENCE_FLOOR = 3e-4;  // ~-70 dBFS; quieter than this, leave alone
 
+// Some capture paths emit a power-up transient when the mic is enabled — measured
+// at full scale for ~80 ms on a Qualcomm DMIC panel. Mute the head and ramp in.
+const HEAD_MUTE_SECS = 0.12;
+const HEAD_FADE_SECS = 0.03;
+
 let mediaRecorder = null;
 let audioChunks = [];
 let currentTarget = '';
@@ -720,7 +725,8 @@ function stopRecording() {
   }
 }
 
-async function decodeAndResampleToInt16(arrayBuffer, maxDurationSecs, normalizePeak) {
+async function decodeAndResampleToInt16(arrayBuffer, maxDurationSecs, opts) {
+  const { normalizePeak = 0, trimHead = false } = opts || {};
   const actx = new (window.AudioContext || window.webkitAudioContext)();
   const audioBuf = await actx.decodeAudioData(arrayBuffer.slice(0));
   const srcRate = audioBuf.sampleRate;
@@ -771,6 +777,17 @@ async function decodeAndResampleToInt16(arrayBuffer, maxDurationSecs, normalizeP
 
   const rendered = await offlineCtx.startRendering();
   const resampled = rendered.getChannelData(0);
+
+  // Silence the mic power-up transient BEFORE measuring peak. Left in, it can be
+  // the loudest sample in the clip, so it — not the speech — would set the
+  // normalisation gain and leave the announcement quieter than intended.
+  if (trimHead) {
+    const muteN = Math.min(resampled.length, Math.round(HEAD_MUTE_SECS * TARGET_RATE));
+    const fadeN = Math.min(resampled.length - muteN, Math.round(HEAD_FADE_SECS * TARGET_RATE));
+    for (let i = 0; i < muteN; i++) resampled[i] = 0;
+    // Ramp in so the splice itself doesn't click.
+    for (let i = 0; i < fadeN; i++) resampled[muteN + i] *= i / fadeN;
+  }
 
   // Apply gain in float, before quantising — scaling the Int16 result instead
   // would amplify quantisation noise along with the signal.
@@ -834,7 +851,10 @@ async function processAndSend() {
 
   try {
     const arrayBuf = await webm.arrayBuffer();
-    const pcm = await decodeAndResampleToInt16(arrayBuf, null, NORMALIZE_PEAK);
+    const pcm = await decodeAndResampleToInt16(arrayBuf, null, {
+      normalizePeak: NORMALIZE_PEAK,
+      trimHead: true,
+    });
 
     const resp = await fetch(RECORD_URL + '?target=' + currentTarget + '&rate=' + TARGET_RATE, {
       method: 'POST',
