@@ -719,10 +719,39 @@ async function decodeAndResampleToInt16(arrayBuffer, maxDurationSecs) {
     throw new Error('too_long');
   }
 
+  // Band-limit at the SOURCE rate before the downsample. AudioBufferSourceNode
+  // resamples as it feeds the graph and has no decimation filter, so a 48k buffer
+  // played into a 16k context folds everything above 8 kHz back into the passband.
+  // A filter inside the 16k context would run after that fold and be useless.
+  let pcmData = srcData;
+  if (srcRate > TARGET_RATE) {
+    const preCtx = new OfflineAudioContext(1, srcData.length, srcRate);
+    const preBuf = preCtx.createBuffer(1, srcData.length, srcRate);
+    preBuf.copyToChannel(srcData, 0);
+    const preSrc = preCtx.createBufferSource();
+    preSrc.buffer = preBuf;
+    // Two cascaded biquads = 4th-order Butterworth, ~24 dB/oct above cutoff.
+    // Web Audio lowpass Q is in dB: 20*log10(0.541) and 20*log10(1.307).
+    const cutoff = TARGET_RATE * 0.45;
+    const lp1 = preCtx.createBiquadFilter();
+    lp1.type = 'lowpass';
+    lp1.frequency.value = cutoff;
+    lp1.Q.value = -5.33;
+    const lp2 = preCtx.createBiquadFilter();
+    lp2.type = 'lowpass';
+    lp2.frequency.value = cutoff;
+    lp2.Q.value = 2.32;
+    preSrc.connect(lp1);
+    lp1.connect(lp2);
+    lp2.connect(preCtx.destination);
+    preSrc.start(0);
+    pcmData = (await preCtx.startRendering()).getChannelData(0);
+  }
+
   const offlineCtx = new OfflineAudioContext(1, Math.ceil(duration * TARGET_RATE), TARGET_RATE);
   const bufferSrc = offlineCtx.createBufferSource();
-  const offlineBuf = offlineCtx.createBuffer(1, srcData.length, srcRate);
-  offlineBuf.copyToChannel(srcData, 0);
+  const offlineBuf = offlineCtx.createBuffer(1, pcmData.length, srcRate);
+  offlineBuf.copyToChannel(pcmData, 0);
   bufferSrc.buffer = offlineBuf;
   bufferSrc.connect(offlineCtx.destination);
   bufferSrc.start(0);
