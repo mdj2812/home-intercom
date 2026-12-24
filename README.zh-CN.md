@@ -131,6 +131,8 @@ docker compose -f docker/docker-compose.example.yml up -d
 
 每个房间有 `name`、音箱 `entity`（HA `media_player` entity_id），以及可选的 `announce_volume`（0–100，仅 MA）和 `pause_buffer`。
 
+如果某台设备录制的广播开头有爆音，请在该设备上打开 ⚙ → **本机麦克风**，设置**录音开头静音**（可试 120 毫秒）。默认关闭，仅保存在该浏览器中。
+
 ## 前导提示音
 
 按下对讲按钮时，门铃提示音会先于播报内容播放。

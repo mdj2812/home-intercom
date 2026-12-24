@@ -171,6 +171,16 @@
       </div>
     </section>
     <p class="settings-msg" id="chime-msg" aria-live="polite"></p>
+    <section class="firmware-section" aria-labelledby="mic-heading">
+      <div class="chime-heading">
+        <h3 id="mic-heading" data-i18n="micTitle">本机麦克风</h3>
+        <p class="chime-desc" data-i18n="micDesc">仅保存在此设备。如果用它录制的广播开头有爆音，可试试 120；静音期间说的话会丢失。</p>
+      </div>
+      <label class="rooms-field">
+        <span data-i18n="micMute">录音开头静音（毫秒，0 = 关闭）</span>
+        <input type="number" id="mic-mute" min="0" max="1000" step="10" inputmode="numeric" placeholder="0">
+      </label>
+    </section>
     <section class="firmware-section" aria-labelledby="firmware-heading">
       <div class="chime-heading">
         <h3 id="firmware-heading" data-i18n="firmwareTitle">按钮固件</h3>
@@ -237,10 +247,27 @@ const NORMALIZE_PEAK = 0.708;          // ~-3 dBFS target
 const NORMALIZE_MAX_GAIN = 32;         // +30 dB ceiling — don't lift room tone
 const NORMALIZE_SILENCE_FLOOR = 3e-4;  // ~-70 dBFS; quieter than this, leave alone
 
-// Some capture paths emit a power-up transient when the mic is enabled — measured
-// at full scale for ~80 ms on a Qualcomm DMIC panel. Mute the head and ramp in.
-const HEAD_MUTE_SECS = 0.12;
-const HEAD_FADE_SECS = 0.03;
+// Some devices emit a loud pop when the mic powers up, so the start of a recording
+// can be muted. The pop belongs to the capturing device, not the target room, so
+// the setting is kept in this browser rather than in the room config.
+const MIC_MUTE_KEY = 'intercom-mic-mute-ms';
+const MIC_MUTE_MAX_MS = 1000;
+const HEAD_FADE_SECS = 0.03;  // ramp in after the mute so the splice doesn't click
+
+function parseMicMuteMs(value) {
+  const ms = Math.round(Number(value));
+  return Number.isFinite(ms) ? Math.max(0, Math.min(MIC_MUTE_MAX_MS, ms)) : 0;
+}
+
+function getMicMuteMs() {
+  return parseMicMuteMs(localStorage.getItem(MIC_MUTE_KEY));
+}
+
+function setMicMuteMs(value) {
+  const ms = parseMicMuteMs(value);
+  if (ms > 0) localStorage.setItem(MIC_MUTE_KEY, String(ms));
+  else localStorage.removeItem(MIC_MUTE_KEY);
+}
 
 let mediaRecorder = null;
 let audioChunks = [];
@@ -726,7 +753,7 @@ function stopRecording() {
 }
 
 async function decodeAndResampleToInt16(arrayBuffer, maxDurationSecs, opts) {
-  const { normalizePeak = 0, trimHead = false } = opts || {};
+  const { normalizePeak = 0, headMuteSecs = 0 } = opts || {};
   const actx = new (window.AudioContext || window.webkitAudioContext)();
   const audioBuf = await actx.decodeAudioData(arrayBuffer.slice(0));
   const srcRate = audioBuf.sampleRate;
@@ -781,11 +808,10 @@ async function decodeAndResampleToInt16(arrayBuffer, maxDurationSecs, opts) {
   // Silence the mic power-up transient BEFORE measuring peak. Left in, it can be
   // the loudest sample in the clip, so it — not the speech — would set the
   // normalisation gain and leave the announcement quieter than intended.
-  if (trimHead) {
-    const muteN = Math.min(resampled.length, Math.round(HEAD_MUTE_SECS * TARGET_RATE));
+  if (headMuteSecs > 0) {
+    const muteN = Math.min(resampled.length, Math.round(headMuteSecs * TARGET_RATE));
     const fadeN = Math.min(resampled.length - muteN, Math.round(HEAD_FADE_SECS * TARGET_RATE));
     for (let i = 0; i < muteN; i++) resampled[i] = 0;
-    // Ramp in so the splice itself doesn't click.
     for (let i = 0; i < fadeN; i++) resampled[muteN + i] *= i / fadeN;
   }
 
@@ -853,7 +879,7 @@ async function processAndSend() {
     const arrayBuf = await webm.arrayBuffer();
     const pcm = await decodeAndResampleToInt16(arrayBuf, null, {
       normalizePeak: NORMALIZE_PEAK,
-      trimHead: true,
+      headMuteSecs: getMicMuteMs() / 1000,
     });
 
     const resp = await fetch(RECORD_URL + '?target=' + currentTarget + '&rate=' + TARGET_RATE, {
@@ -1872,6 +1898,14 @@ function initChimeSettings() {
   });
 
   closeBtn?.addEventListener('click', closeSettingsPanel);
+
+  const micMute = document.getElementById('mic-mute');
+  if (micMute) {
+    const showSaved = () => { micMute.value = getMicMuteMs() || ''; };
+    showSaved();
+    micMute.addEventListener('input', () => setMicMuteMs(micMute.value));
+    micMute.addEventListener('change', showSaved);
+  }
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay) closeSettingsPanel();
   });
