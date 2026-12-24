@@ -173,11 +173,11 @@
     <p class="settings-msg" id="chime-msg" aria-live="polite"></p>
     <section class="firmware-section" aria-labelledby="mic-heading">
       <div class="chime-heading">
-        <h3 id="mic-heading" data-i18n="micTitle">本机麦克风</h3>
-        <p class="chime-desc" data-i18n="micDesc">仅保存在此设备。如果用它录制的广播开头有爆音，可试试 120；静音期间说的话会丢失。</p>
+        <h3 id="mic-heading" data-i18n="micTitle">录音静音</h3>
+        <p class="chime-desc" data-i18n="micDesc">静音每段录音的开头，消除麦克风启动时的爆音。仅对此设备生效。</p>
       </div>
       <label class="rooms-field">
-        <span data-i18n="micMute">录音开头静音（毫秒，0 = 关闭）</span>
+        <span data-i18n="micMute">静音时长（毫秒）</span>
         <input type="number" id="mic-mute" min="0" max="1000" step="10" inputmode="numeric" placeholder="0">
       </label>
     </section>
